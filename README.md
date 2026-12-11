@@ -1,6 +1,6 @@
 ## About the assignment
 
-You will find the tasks of this assignment on [CODE_ASSIGNMENT](assignment/CODE_ASSIGNMENT.md) file
+You will find the tasks of this assignment on [CODE_ASSIGNMENT](java-assignment/CODE_ASSIGNMENT.md) file
 
 ## About the code base
 
