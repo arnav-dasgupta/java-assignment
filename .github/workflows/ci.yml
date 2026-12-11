@@ -31,6 +31,11 @@ jobs:
           java-version: '21'
           cache: maven
 
+      # Diagnostics: Testcontainers must use an API version the runner's Docker accepts
+      # (pom.xml sets docker.api.version=1.44 for Docker Engine 29).
+      - name: Docker version
+        run: docker version
+
       # Runs unit, @QuarkusTest and integration tests (Dev Services starts PostgreSQL in Docker,
       # which ubuntu-latest provides), then fails the build if line coverage is below 80%
       # (jacoco `coverage-check` in pom.xml).

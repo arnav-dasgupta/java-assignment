@@ -13,6 +13,9 @@
         <surefire-plugin.version>3.1.2</surefire-plugin.version>
         <!-- Build fails on `./mvnw verify` if line coverage is below 80% -->
         <coverage.minimum.lines>0.80</coverage.minimum.lines>
+        <!-- Docker API version used by Testcontainers (Dev Services). Its old default is rejected by
+             Docker Engine 29, which only accepts API 1.44+ (Docker 25+). -->
+        <docker.api.version>1.44</docker.api.version>
         <compiler-plugin.version>3.11.0</compiler-plugin.version>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
@@ -92,6 +95,7 @@
                     <systemPropertyVariables>
                         <java.util.logging.manager>org.jboss.logmanager.LogManager</java.util.logging.manager>
                         <maven.home>${maven.home}</maven.home>
+                        <api.version>${docker.api.version}</api.version>
                     </systemPropertyVariables>
                 </configuration>
             </plugin>
@@ -159,6 +163,7 @@
                     <systemPropertyVariables>
                         <java.util.logging.manager>org.jboss.logmanager.LogManager</java.util.logging.manager>
                         <maven.home>${maven.home}</maven.home>
+                        <api.version>${docker.api.version}</api.version>
                     </systemPropertyVariables>
                 </configuration>
             </plugin>

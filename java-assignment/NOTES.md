@@ -10,7 +10,7 @@ Notes on the decisions, assumptions and known limitations of this solution. The 
 ```
 
 - **Use JDK 17 or 21.** The project's Quarkus version (3.13) can't start on JDK 25: Byte Buddy rejects the class format, so every `@QuarkusTest` fails at startup. That includes the `ProductEndpointTest` that came with the repository.
-- Both kinds of test use Quarkus Dev Services, which starts a throwaway PostgreSQL container, so Docker must be running. That includes the integration tests: Dev Services overrides the production database URL for them, so the PostgreSQL container from the README is **not** needed.
+- Both kinds of test use Quarkus Dev Services, which starts a throwaway PostgreSQL container, so Docker must be running. Testcontainers is told to use Docker API version 1.44 (`docker.api.version` in `pom.xml`): its older default is rejected by Docker Engine 29, which broke the first CI run. This needs Docker 25 or newer. That includes the integration tests: Dev Services overrides the production database URL for them, so the PostgreSQL container from the README is **not** needed.
 - To run the integration tests against the README's PostgreSQL on `localhost:15432` instead, start it as the README describes and add `-Dquarkus.devservices.enabled=false`. I checked both setups; the tests pass in each.
 - **Coverage gate:** `verify` fails the build if line coverage is below **80%**. Use `clean verify`: the coverage data file is appended to across runs, so leftover data from an earlier run could hide a drop.
 - **CI:** `.github/workflows/ci.yml` runs `./mvnw -B clean verify` on JDK 21 for every pull request and every push to `main`, so a PR below 80% fails. It uploads the coverage report as a build artifact, and the test reports when the build fails.
