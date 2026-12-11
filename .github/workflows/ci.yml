@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build, test and coverage gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: java-assignment
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # Quarkus 3.13 does not run on JDK 25; 21 is the newest supported LTS.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      # Runs unit, @QuarkusTest and integration tests (Dev Services starts PostgreSQL in Docker,
+      # which ubuntu-latest provides), then fails the build if line coverage is below 80%
+      # (jacoco `coverage-check` in pom.xml).
+      - name: Build and verify
+        run: ./mvnw -B clean verify
+
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: java-assignment/target/jacoco-report/
+          if-no-files-found: ignore
+
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: |
+            java-assignment/target/surefire-reports/
+            java-assignment/target/failsafe-reports/
+          if-no-files-found: ignore
