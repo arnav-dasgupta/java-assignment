@@ -6,7 +6,7 @@ Here we have 3 questions related to the code base for you to answer. It is not a
 
 **Answer:**
 ```txt
-Yes. There are three styles side by side:
+There are three styles side by side:
 - Store: active record (Store.findById, entity.persist()), with all logic in the REST resource.
 - Product: a repository, but the logic still lives in the resource.
 - Warehouse: use cases behind a WarehouseStore port, with a separate JPA entity.
@@ -16,27 +16,20 @@ for simple CRUD. Active record ties the domain to JPA and static calls, which ma
 and pushes logic into the resource; StoreResource mixes validation, persistence and legacy sync. The
 port lets the warehouse rules be unit-tested in milliseconds, without a database.
 
-The cost is more classes and mapping code, so I'd refactor incrementally: first move Store's logic
-into a service with a repository, and keep transaction boundaries at the service layer, not on
-resources.
+The cost is more classes and mapping code, so I'd refactor incrementally by first moving Store's logic into a service with a repository and keep transaction boundaries at the service layer instead of keeping on resources.
 ```
 ----
 2. When it comes to API spec and endpoints handlers, we have an Open API yaml file for the `Warehouse` API from which we generate code, but for the other endpoints - `Product` and `Store` - we just coded directly everything. What would be your thoughts about what are the pros and cons of each approach and what would be your choice?
 
 **Answer:**
 ```txt
-Spec-first (Warehouse):
-+ An explicit contract that can be reviewed before coding; clients can be generated; docs don't drift.
-- Generated code constrains you: here, create couldn't return 201 without a filter, and the spec has
-  no error schema.
+Warehouse API's spec approach has a contract that can be reviewed before coding and the source API docs are the only place of change so it's easier to maintain.
+- Generated code is a bit constrained here. Warehouse create couldn't return 201 without a filter and the spec has no error schema.
 
-Code-first (Product, Store):
-+ Fast, with full control over status codes and headers.
-- The contract is implicit and drifts easily, and consistency depends on discipline. For example,
-  Product and Store each had an identical error mapper, one of them dead code.
+Product and Store APIs give full control over status codes and headers. But the contract is implicit, drifts easily and consistency depends on discipline (which is very hard to maintain over time). In this codebase Product and Store each had an identical error mapper where one of them was dead code.
 
-My choice: spec-first for any API other teams or systems consume, with one approach for the whole
-service. I'd also fix the spec itself (error schema, real status codes, required fields) and add a
+My choice would be spec-first for any API other teams or systems consume, with one approach for the whole
+service. I'd also fix the spec itself by adding error schema, real status codes, required fields and add a
 contract test in CI that checks the running app against it.
 ```
 ----
