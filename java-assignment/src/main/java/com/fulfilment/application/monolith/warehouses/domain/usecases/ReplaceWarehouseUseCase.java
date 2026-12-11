@@ -9,6 +9,7 @@ import com.fulfilment.application.monolith.warehouses.domain.ports.ReplaceWareho
 import com.fulfilment.application.monolith.warehouses.domain.ports.WarehouseStore;
 import jakarta.enterprise.context.ApplicationScoped;
 import java.time.LocalDateTime;
+import org.jboss.logging.Logger;
 
 /**
  * Archives the currently active warehouse with the given business unit code and creates the new
@@ -16,6 +17,8 @@ import java.time.LocalDateTime;
  */
 @ApplicationScoped
 public class ReplaceWarehouseUseCase implements ReplaceWarehouseOperation {
+
+  private static final Logger LOGGER = Logger.getLogger(ReplaceWarehouseUseCase.class);
 
   private final WarehouseStore warehouseStore;
   private final WarehouseValidator validator;
@@ -82,5 +85,13 @@ public class ReplaceWarehouseUseCase implements ReplaceWarehouseOperation {
     newWarehouse.createdAt = now;
     newWarehouse.archivedAt = null;
     warehouseStore.create(newWarehouse);
+    LOGGER.infof(
+        "Replaced warehouse %s: archived id %d at %s, created id %d at %s with capacity %d",
+        newWarehouse.businessUnitCode,
+        current.id,
+        current.location,
+        newWarehouse.id,
+        newWarehouse.location,
+        newWarehouse.capacity);
   }
 }

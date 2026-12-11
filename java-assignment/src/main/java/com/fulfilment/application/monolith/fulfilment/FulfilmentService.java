@@ -12,9 +12,12 @@ import jakarta.transaction.Transactional;
 import jakarta.ws.rs.WebApplicationException;
 import java.time.LocalDateTime;
 import java.util.List;
+import org.jboss.logging.Logger;
 
 @ApplicationScoped
 public class FulfilmentService {
+
+  private static final Logger LOGGER = Logger.getLogger(FulfilmentService.class);
 
   @Inject FulfilmentAssignmentRepository repository;
 
@@ -66,6 +69,9 @@ public class FulfilmentService {
     assignment.warehouseBusinessUnitCode = warehouseBusinessUnitCode;
     assignment.createdAt = LocalDateTime.now();
     repository.persist(assignment);
+    LOGGER.infof(
+        "Warehouse %s now fulfils product %d for store %d",
+        warehouseBusinessUnitCode, productId, storeId);
     return assignment;
   }
 
@@ -74,6 +80,7 @@ public class FulfilmentService {
     if (!repository.deleteById(id)) {
       throw new WebApplicationException("Fulfilment assignment " + id + " does not exist.", 404);
     }
+    LOGGER.infof("Removed fulfilment assignment %d", id);
   }
 
   public List<FulfilmentAssignment> list(Long storeId, String warehouseBusinessUnitCode) {

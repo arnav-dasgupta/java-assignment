@@ -8,9 +8,12 @@ import com.fulfilment.application.monolith.warehouses.domain.ports.LocationResol
 import com.fulfilment.application.monolith.warehouses.domain.ports.WarehouseStore;
 import jakarta.enterprise.context.ApplicationScoped;
 import java.time.LocalDateTime;
+import org.jboss.logging.Logger;
 
 @ApplicationScoped
 public class CreateWarehouseUseCase implements CreateWarehouseOperation {
+
+  private static final Logger LOGGER = Logger.getLogger(CreateWarehouseUseCase.class);
 
   private final WarehouseStore warehouseStore;
   private final WarehouseValidator validator;
@@ -47,5 +50,12 @@ public class CreateWarehouseUseCase implements CreateWarehouseOperation {
     warehouse.createdAt = LocalDateTime.now();
     warehouse.archivedAt = null;
     warehouseStore.create(warehouse);
+    LOGGER.infof(
+        "Created warehouse %s (id %d) at %s with capacity %d and stock %d",
+        warehouse.businessUnitCode,
+        warehouse.id,
+        warehouse.location,
+        warehouse.capacity,
+        warehouse.stock);
   }
 }

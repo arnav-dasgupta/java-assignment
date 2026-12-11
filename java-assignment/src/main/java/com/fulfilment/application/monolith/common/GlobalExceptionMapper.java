@@ -5,7 +5,6 @@ import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.ext.ExceptionMapper;
 import jakarta.ws.rs.ext.Provider;
-import org.jboss.logging.Logger;
 
 /**
  * Fallback mapper for every endpoint: a {@link WebApplicationException} keeps its status, anything
@@ -19,14 +18,10 @@ import org.jboss.logging.Logger;
 @Provider
 public class GlobalExceptionMapper implements ExceptionMapper<Exception> {
 
-  private static final Logger LOGGER = Logger.getLogger(GlobalExceptionMapper.class);
-
   @Inject ErrorResponses errorResponses;
 
   @Override
   public Response toResponse(Exception exception) {
-    LOGGER.error("Failed to handle request", exception);
-
     int code = 500;
     if (exception instanceof WebApplicationException webApplicationException) {
       code = webApplicationException.getResponse().getStatus();

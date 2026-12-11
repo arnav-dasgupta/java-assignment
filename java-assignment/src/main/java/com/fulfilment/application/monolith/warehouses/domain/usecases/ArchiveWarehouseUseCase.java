@@ -6,9 +6,12 @@ import com.fulfilment.application.monolith.warehouses.domain.ports.ArchiveWareho
 import com.fulfilment.application.monolith.warehouses.domain.ports.WarehouseStore;
 import jakarta.enterprise.context.ApplicationScoped;
 import java.time.LocalDateTime;
+import org.jboss.logging.Logger;
 
 @ApplicationScoped
 public class ArchiveWarehouseUseCase implements ArchiveWarehouseOperation {
+
+  private static final Logger LOGGER = Logger.getLogger(ArchiveWarehouseUseCase.class);
 
   private final WarehouseStore warehouseStore;
 
@@ -33,5 +36,6 @@ public class ArchiveWarehouseUseCase implements ArchiveWarehouseOperation {
     current.archivedAt = LocalDateTime.now();
     warehouseStore.update(current);
     warehouse.archivedAt = current.archivedAt;
+    LOGGER.infof("Archived warehouse %s (id %d)", current.businessUnitCode, current.id);
   }
 }

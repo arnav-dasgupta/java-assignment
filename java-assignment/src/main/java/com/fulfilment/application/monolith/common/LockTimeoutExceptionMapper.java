@@ -6,7 +6,6 @@ import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.ext.ExceptionMapper;
 import jakarta.ws.rs.ext.Provider;
 import java.sql.SQLException;
-import org.jboss.logging.Logger;
 
 /**
  * Database exceptions: a lock wait that timed out (SQLSTATE 55P03) or a deadlock (40P01) means
@@ -16,17 +15,14 @@ import org.jboss.logging.Logger;
 @Provider
 public class LockTimeoutExceptionMapper implements ExceptionMapper<PersistenceException> {
 
-  private static final Logger LOGGER = Logger.getLogger(LockTimeoutExceptionMapper.class);
 
   @Inject ErrorResponses errorResponses;
 
   @Override
   public Response toResponse(PersistenceException exception) {
     if (!isLockFailure(exception)) {
-      LOGGER.error("Failed to handle request", exception);
       return errorResponses.build(500, exception).build();
     }
-    LOGGER.warn("Lock wait timed out or deadlock detected", exception);
     return errorResponses
         .build(503, exception, "The resource is being changed by another request. Please retry.")
         .header("Retry-After", "1")

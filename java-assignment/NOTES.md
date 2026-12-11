@@ -1,127 +1,106 @@
 # Implementation Notes
 
-Notes on the decisions, assumptions and known limitations of this solution. The answers to the assignment questions are in [QUESTIONS.md](QUESTIONS.md).
+Decisions, testing approach and known limitations. The answers to the assignment questions are in [QUESTIONS.md](QUESTIONS.md).
 
-## Running the tests
+## Running
 
 ```sh
-./mvnw test           # unit + @QuarkusTest endpoint and concurrency tests (61)
+./mvnw test           # unit, endpoint and concurrency tests (65)
 ./mvnw clean verify   # the above, then the integration tests (2) and the 80% coverage gate
 ```
 
-- **Use JDK 17 or 21.** The project's Quarkus version (3.13) can't start on JDK 25: Byte Buddy rejects the class format, so every `@QuarkusTest` fails at startup. That includes the `ProductEndpointTest` that came with the repository.
-- Both kinds of test use Quarkus Dev Services, which starts a throwaway PostgreSQL container, so Docker must be running. Testcontainers is told to use Docker API version 1.44 (`docker.api.version` in `pom.xml`): its older default is rejected by Docker Engine 29, which broke the first CI run. This needs Docker 25 or newer. That includes the integration tests: Dev Services overrides the production database URL for them, so the PostgreSQL container from the README is **not** needed.
-- To run the integration tests against the README's PostgreSQL on `localhost:15432` instead, start it as the README describes and add `-Dquarkus.devservices.enabled=false`. I checked both setups; the tests pass in each.
-- **Coverage gate:** `verify` fails the build if line coverage is below **80%**. Use `clean verify`: the coverage data file is appended to across runs, so leftover data from an earlier run could hide a drop.
-- **CI:** `.github/workflows/ci.yml` runs `./mvnw -B clean verify` on JDK 21 for every pull request and every push to `main`, so a PR below 80% fails. It uploads the coverage report as a build artifact, and the test reports when the build fails.
-- **Coverage report:** `./mvnw test` writes an HTML report to `target/jacoco-report/index.html` (also `jacoco.xml` and `jacoco.csv`). See [Coverage](#coverage).
-- The suite has 61 tests: unit tests for the warehouse use cases, location lookup and fulfilment rules; endpoint tests for Warehouse, Store, Product and Fulfilment; and concurrency tests for the locking (`ConcurrencyTest`).
+- **JDK 17 or 21.** Quarkus 3.13 doesn't start on JDK 25.
+- **Docker 25 or newer.** Tests use Dev Services, which starts a throwaway PostgreSQL, so the README's database isn't needed. Testcontainers is pinned to Docker API 1.44 (`docker.api.version` in `pom.xml`), because Docker Engine 29 rejects its older default.
+- **CI:** `.github/workflows/ci.yml` runs `clean verify` on every pull request and every push to `main`, and uploads the coverage report.
+- **Health:** `/q/health/live` and `/q/health/ready`. Readiness includes a database check.
 
 ## What was implemented
 
 | Task | Where |
 |---|---|
 | Location lookup | `location/LocationGateway` |
-| Store: legacy sync only after commit | `stores/StoreResource`, `StoreChangedEvent`, `LegacyStoreSyncObserver` |
-| Warehouse: create / get / archive / replace | `warehouses/adapters/...`, `warehouses/domain/usecases/...` |
-| Bonus: warehouse fulfilment of products per store | `fulfilment/...` |
-| Concurrency safety for the limits and the one-active-warehouse rule | `common/DatabaseLocks`, `WarehouseRepository`, `import.sql` |
-| Optimistic locking for Store and Product updates | `@Version` on `Store` and `Product`, `common/ConflictAwareFlush` |
+| Store: legacy sync only after commit | `stores/StoreChangedEvent`, `LegacyStoreSyncObserver` |
+| Warehouse: create, get, archive, replace | `warehouses/domain/usecases`, `warehouses/adapters` |
+| Bonus: warehouse fulfilment of products per store | `fulfilment/` |
+| Concurrency safety | `common/DatabaseLocks`, `WarehouseRepository`, `import.sql`, `@Version` |
+| Error handling, logging, health checks | `common/`, `quarkus-smallrye-health` |
 
-### Store: legacy sync after commit
-`StoreResource` no longer calls the legacy gateway directly. It fires a `StoreChangedEvent`, and `LegacyStoreSyncObserver` handles it with `@Observes(during = TransactionPhase.AFTER_SUCCESS)`. The legacy system is called only if the transaction commits. On rollback, such as a duplicate store name, nothing is sent. The event carries a snapshot of the saved values rather than the database-managed entity.
+**Store: legacy sync after commit.** `StoreResource` fires a `StoreChangedEvent`, and `LegacyStoreSyncObserver` handles it with `@Observes(during = AFTER_SUCCESS)`. The legacy system is called only after a successful commit; on rollback nothing is sent. A legacy failure is logged and doesn't affect the already committed change.
 
-The tests prove the ordering. A test stand-in for the legacy gateway reads the store back in a separate, new transaction at the moment it is called, which only succeeds if the data is already committed.
+**Bugs fixed in existing code:**
+- PUT and PATCH sent the request body, not the saved store, to the legacy system.
+- PATCH checked the wrong object's fields and required `name`.
+- A duplicate store or product name returned 500; it now returns 409.
+- The legacy gateway swallowed its own failures (`printStackTrace`), and it crashed on store names shorter than 3 characters.
+- Two identical catch-all `ErrorMapper` classes existed, one of them dead code. They're merged into `GlobalExceptionMapper`.
 
-### Duplicate error mappers merged
-`ProductResource` and `StoreResource` each had an identical nested `ErrorMapper` registered for *all* exceptions, so only one of them was ever used; the coverage report showed the other at 0%. Both are replaced by a single `common/GlobalExceptionMapper`, with the same behaviour: a `WebApplicationException` keeps its status, and anything else becomes 500. The JSON error body (`exceptionType`, `code`, `error`) used to be built by hand in four places. It's now built only by `common/ErrorResponses`, which all mappers use, including the warehouse and lock-timeout ones.
+## Key decisions
 
-### Existing bugs fixed in `StoreResource`
-- PUT and PATCH sent the request body, which has no id, to the legacy system instead of the saved store.
-- PATCH checked the existing entity's fields instead of the incoming ones, and it required `name`, which defeats a partial update.
-- A duplicate store name returned **500** ("Error invoking subclass method"), because the unique constraint was only checked at commit, after the method had returned. POST, PUT and PATCH now flush inside the method and return **409 Conflict** with a clear message. The transaction is still rolled back, so the legacy system isn't called.
+- **Location capacity** is the total capacity of all *active* warehouses at the location. A warehouse's stock must also fit its own capacity.
+- **Business unit codes** must be unique among *active* warehouses only. Archived warehouses keep their code for history.
+- **Replacement** archives the old warehouse and creates the new one in one transaction. The old warehouse doesn't count against the location's limits, and the replacement may move to a different location.
+- **`/warehouse/{id}`** uses the database id, as the provided integration test does (`DELETE /warehouse/1`).
+- **Fulfilment** refers to warehouses by business unit code, so assignments carry over to a replacement.
+- **Status codes:** 400 for validation errors, 404 for not found, 409 for conflicts (duplicates, broken limits, concurrent updates), 503 for a lock timeout. Every error uses one JSON format.
+- **201 on create:** the interface generated from OpenAPI can't return 201, so `WarehouseCreatedStatusFilter` sets it.
 
 ## Concurrency
 
-Every rule here follows the pattern *read the current state → check the rule → write*. At PostgreSQL's default isolation level (READ COMMITTED), one transaction can't see another's uncommitted insert. Without locking, two concurrent requests could both pass a check and both commit, breaking the rule. Three mechanisms close this, each where it fits:
+Each rule reads the current state, checks it, then writes. Without protection, two concurrent requests could both pass the check. Three mechanisms close this:
 
-- **Unique constraints for "only one may exist" rules.** A partial unique index, `warehouse_active_bu_uk ON warehouse (businessUnitCode) WHERE archivedAt IS NULL` (in `import.sql`, because Hibernate annotations can't declare a partial index), guarantees one active warehouse per business unit code. The database enforces it for every writer, whatever the code path. A violation returns **409**.
-- **Database locks for limits based on counts and totals**, which no constraint can express:
-  - **Warehouse row lock** (`SELECT … FOR UPDATE`, via `findByBusinessUnitCodeForUpdate`). Taken by replace, archive and fulfilment, so requests for the same warehouse run one at a time. A second replace or archive waits, then finds the warehouse archived and gets **404**. A fulfilment assignment can't race the 5-product limit or an archive.
-  - **Location lock** (PostgreSQL transaction-scoped advisory lock, `pg_advisory_xact_lock`). Locations live in memory, so there is no row to lock. Taken by create and by replace on the target location, so the warehouse-count and capacity checks can't race.
-  - **Store row lock** (already in fulfilment) covers the per-store limits.
-- **Optimistic locking for edits to a single record** (Store and Product). A `@Version` column makes Hibernate write `UPDATE … WHERE id = ? AND version = ?`. If another request saved the row first, the update matches no rows and the request gets **409** instead of silently overwriting the other change (a lost update).
-  - Nothing waits up front. Edits rarely conflict, so failing the rare loser is cheaper than locking every update.
-  - The changes are flushed inside the resource method, so the conflict is reported there rather than as a 500 at commit. It rolls back, so the legacy system is never sent the losing update.
-  - `version` is returned in responses and ignored in request bodies (`READ_ONLY`). The seeded rows in `import.sql` set `version = 0`; without it, the first update of a seeded row would fail.
-  - `StoreChangedEvent` carries the new version, so the legacy side can ignore updates that arrive out of order.
-  - It isn't used for the warehouse limits: those are broken by *inserting* new rows, and a version on existing rows can't detect inserts.
-- **Lock order** is always location → store → warehouse, to avoid deadlocks.
-- **Lock timeout.** Waiting for any lock is capped at `app.lock-timeout` (5s; 1s in tests) using `SET LOCAL lock_timeout`. A request that times out, or loses a deadlock, gets **503** with `Retry-After`.
+| Mechanism | Protects | What the losing request gets |
+|---|---|---|
+| Partial unique index (one active warehouse per code) | Duplicate active codes, from any code path | 409 |
+| Database locks: warehouse row (`FOR UPDATE`) and location (advisory lock) | Replace or archive of the same warehouse; per-location and per-warehouse limits | Waits, then 404, 400 or 409 against the committed state |
+| Optimistic locking (`@Version`) on Store and Product | Lost updates between concurrent edits | 409 |
 
-The locks are held by the database until the transaction commits or rolls back, and the version check also happens in the database, so all of this protects every instance of the service.
+- **Lock order:** always location → store → warehouse, to avoid deadlocks.
+- **Lock timeout:** a wait is capped at 5 seconds, after which the request gets 503 with `Retry-After`.
+- **Considered and rejected: `synchronized` with a mutex per warehouse number.** The lock is released before `@Transactional` commits, so the race remains. It also protects a single JVM only.
 
-**Considered and rejected: `synchronized` with a mutex per warehouse number.** It works only if three conditions hold:
-1. The lock must wrap the commit. `@Transactional` commits after the method returns, so a `synchronized` method releases its lock *before* the commit, and the race remains. The transaction would have to be started and committed by hand inside the block.
-2. The service must run as a single instance. Each JVM has its own mutexes.
-3. One key isn't enough. Creates also need a per-location mutex, which brings back lock ordering, and the mutex map grows with every key ever used.
+## Testing
 
-Database locks meet all three without extra code, and also cover writers outside this service.
+**Unit tests** need no framework or database; the use cases run against an in-memory fake store. **Endpoint tests** (`@QuarkusTest`) send real HTTP requests to a real PostgreSQL. **Concurrency tests** hold a lock in a background transaction and check that a competing request waits, then fails correctly, without relying on timing.
 
-**How it's tested** (`ConcurrencyTest`): a background transaction takes a lock, or saves an update without committing it, exactly as a competing request would, and holds it. A real HTTP request is then sent and must still be waiting. After the background transaction commits, the request has to fail with the right status (404, 409 or 400), based on the committed state. For Store and Product, the second update must get 409 and the first update must survive. This is deterministic and doesn't rely on timing. I checked the Store test by temporarily removing `@Version`: the losing update then returned 200 and overwrote the first. Further tests cover the 503 timeout and the unique index rejecting a second active warehouse even when the locks are bypassed.
+| Test class | Type | Positive | Negative and error |
+|---|---|---|---|
+| `CreateWarehouseUseCaseTest` (10) | Unit | Valid create; reuse an archived code; capacity exactly at the limit | Duplicate code, unknown location, location full, capacity over the limit, stock over capacity, missing or invalid fields |
+| `ReplaceWarehouseUseCaseTest` (10) | Unit | Old archived and new created; replaced warehouse not counted; move to another location | Unknown code, unknown or full location, capacity too small for current stock, stock mismatch; a failed replace leaves the old warehouse active |
+| `ArchiveWarehouseUseCaseTest` (3) | Unit | Archive | Archive twice, unknown warehouse |
+| `FulfilmentRulesTest` (5) | Unit | First assignment; allowed edge cases | Duplicate; each of the 3 limits |
+| `LocationGatewayTest` (3) | Unit | Known location | Unknown location, null |
+| `LegacyStoreSyncTest` (2) | Unit | Short store names | Legacy failure is logged, not thrown |
+| `WarehouseEndpointTest` (7) | Endpoint | List, create then get, archive, replace | Every 400 case; 404 for unknown or non-numeric ids |
+| `StoreEndpointTest` (9) | Endpoint | Create, PUT and PATCH sync to legacy after commit; version handling | Duplicate name returns 409 with no sync; 404 with no sync |
+| `FulfilmentEndpointTest` (5) | Endpoint | Assign, list, unassign | 400, 404, and 409 for each limit |
+| `ConcurrencyTest` (8) | Concurrency | — | Concurrent archive or replace, location limit, 5-product limit, lost updates, lock timeout (503), unique index |
+| `HealthCheckTest` (2) | Endpoint | Liveness and readiness, including the database | — |
+| `ProductEndpointTest` (1) | Endpoint | Provided CRUD test | — |
+| `WarehouseEndpointIT` (2) | Integration | List and archive against the packaged app | — |
 
-**Found while implementing:** Hibernate runs inserts before updates when it flushes. In a replacement, the new active row would have been inserted before the old one was archived, breaking the unique index. `WarehouseRepository.update()` now flushes immediately.
+**Coverage:** 91% of lines and 75% of branches, measured by JaCoCo across unit and endpoint tests; generated OpenAPI code is excluded. `verify` and CI fail below 80% line coverage. The report is at `target/jacoco-report/index.html`.
 
-## Coverage
+## Error handling and logging
 
-`quarkus-jacoco` measures `@QuarkusTest` classes. On its own it would miss the plain unit tests (use cases, rules, location lookup), so the standard `jacoco-maven-plugin` agent also runs, writing to the same data file. One report then covers all tests. I checked this: a validation branch that only a unit test reaches shows as covered. Code generated from the OpenAPI spec (`com.warehouse.api`) is excluded.
-
-At the time of writing: **88% of lines, 75% of branches** overall. The domain rules, where bugs would cost the most, are best covered: 100% of lines and 94% of branches in `warehouses.domain.usecases`. The build enforces a **floor of 80% line coverage** (`coverage-check` in `pom.xml`, threshold in the `coverage.minimum.lines` property):
-- **Where:** the gate runs inside `./mvnw verify`, and CI runs `verify` on every pull request. A local `verify` and a PR fail the same way, with no CI-only logic.
-- **Why not a pre-commit hook:** the full suite takes about a minute and needs Docker, which is too slow to run on every commit. CI is the place for the gate.
-- **Why lines, not branches:** branch coverage is 75%, so an 80% branch rule would fail today. If the requirement means branches, the next step is tests for the remaining defensive branches, mostly in the exception mappers and `WarehouseRepository`.
-- **Checked:** the gate uses the same data and exclusions as the HTML report, and the per-class numbers match. With only two test classes, coverage drops to 8% and the build fails ("lines covered ratio is 0.08, but expected minimum is 0.80"); the full suite passes.
-
-Above the floor, I still treat the number as a signal rather than a goal: I look at *which* branches in the domain code are uncovered.
-
-What the report shows as not covered, and why:
-- **`LegacyStoreManagerGateway`: 0%, by design.** Tests replace it with a recording stand-in to check *when* it's called.
-- **The HTTP 409 mapping of `WarehouseConflictException`.** The unique-index test calls the repository directly, so the mapper itself isn't reached. A real request only reaches it when two creates of the same code at *different* locations race.
-- **Database failures other than conflicts and lock timeouts.** These are the defensive `throw e` branches.
-
-## Assumptions
-
-- **Location capacity** is the total capacity of all **active** warehouses at the location, plus the new one. This follows the comment on `Location.maxCapacity`. In addition, a warehouse's stock may not exceed its own capacity.
-- **Business unit code uniqueness** applies to active warehouses only. Archived warehouses keep their code for history, and a replacement reuses it by design.
-- **Replacement:**
-  - The warehouse being replaced doesn't count against the location's warehouse limit or capacity total, because it is archived in the same transaction.
-  - The replacement may move to a different location, and then that location's limits apply.
-  - Archiving the old warehouse and creating the new one happen in a single transaction.
-- **`/warehouse/{id}` uses the database id**, as the provided integration test does (`DELETE /warehouse/1`), not the business unit code. A non-numeric or unknown id returns 404. Replacement is addressed by business unit code, as the spec defines it.
-- **Archived warehouses are hidden** from the list and get-by-id endpoints, and archiving the same warehouse again returns 404.
-- **Error codes:** 400 for validation errors and 404 for not found, as declared in the OpenAPI spec. The fulfilment endpoint also uses 409 for a duplicate or a broken limit, the Store endpoints use 409 for a duplicate name, a concurrent duplicate business unit code gets 409, and so does a concurrent update to the same Store or Product (and a duplicate Product name, which used to give a 500). A lock wait timeout gets 503. Errors are returned as JSON in the same format as the existing error mappers.
-- **Fulfilment** refers to warehouses by business unit code, so assignments carry over to a replacement warehouse. The limit of 5 product types per warehouse counts distinct products across all stores.
+- **Exceptions** map to status codes in one place (`GlobalExceptionMapper`, plus specific mappers for warehouse and lock errors). Every error response is built by `ErrorResponses`.
+- **Log levels by severity:**
+  - 4xx are logged at INFO, one line each; they're normal client errors.
+  - 503 is logged at WARN; the request can be retried.
+  - Other 5xx are logged at ERROR with the stack trace.
+- **Business events** are logged at INFO: warehouse created, replaced or archived; fulfilment assigned or removed; store synced to the legacy system.
 
 ## Known limitations
 
-- **Optimistic locking protects only concurrent requests, not stale clients.** The version is checked between each request's own read and write. A client that loaded a store minutes ago and then PUTs old data still overwrites newer changes. The full fix is to make clients send the version back: an `ETag` on GET, and `If-Match` on PUT/PATCH answered with `412 Precondition Failed` when stale. I left this out because it changes the API contract.
-- **The legacy system doesn't use the version yet.** The event carries it, but the simulated gateway ignores it. Updates arriving out of order are only dropped if the real receiver compares versions.
-- **Assigning fulfilment while the product is being deleted** fails on the foreign key and returns a 500, not a 404. Rare, and harmless to the data.
-- **The advisory lock and the partial index are PostgreSQL-specific.** That's acceptable because PostgreSQL is the project's database; both are hidden behind `WarehouseStore` and `DatabaseLocks`.
-- **Archiving a warehouse leaves its fulfilment assignments in place.** It's an open business question whether archiving should be blocked while assignments exist, or should remove them. Replacement is unaffected.
-- **PATCH can't set stock to 0** on a store, because `quantityProductsInStock` is a primitive `int` and 0 is read as "not provided". A nullable type, or JSON Merge Patch, would fix it.
-- **The seed data already breaks the rules:** MWH.001 has capacity 100 at ZWOLLE-001, whose limit is 40. Rules are only checked when writing, so existing data is listed as-is.
-- **Legacy sync is "after commit", not guaranteed delivery.** If the legacy call fails, the database change stays committed and the failure is only logged. Delivery would need an outbox pattern: record the change in the same transaction and send it from there, with retries.
-
-## Workarounds
-
-- **201 on warehouse creation.** The interface generated from the OpenAPI spec returns the warehouse object directly, which defaults to 200, and annotations on the implementing method are ignored. `WarehouseCreatedStatusFilter` changes a successful create response to 201. A cleaner fix is to generate methods that return a `Response`, or to adjust the spec and generator settings.
-- **Integration tests weren't wired into the default build.** The failsafe plugin was only configured in the `native` profile, so `WarehouseEndpointIT` never ran. It's now configured in the main build: `./mvnw verify` runs it, while `test` and `package` are unchanged. I re-enabled the IT's archive checks and fixed their order with `@TestMethodOrder`. The second test archives MWH.001, which the first expects to be listed, so they only passed by luck of JUnit's default ordering.
+- **Stale clients:** optimistic locking protects concurrent requests, but not a client that sends data it loaded long ago. The fix is `ETag` and `If-Match`, which changes the API.
+- **Legacy delivery isn't guaranteed:** a failed legacy call is logged, not retried. An outbox would fix this.
+- **Archiving a warehouse keeps its fulfilment assignments.** Whether it should is a business decision.
+- **PATCH can't set a store's stock to 0,** because 0 means "not provided" for a primitive `int`.
+- **The seed data breaks the location rules** (MWH.001 is over ZWOLLE-001's capacity). Rules are only checked on writes.
+- **The advisory lock and the partial index are PostgreSQL-specific.**
 
 ## What I would do next
 
-1. Add an error format, required fields and the real error codes (400/404/409) to the OpenAPI spec.
-2. Replace the after-commit observer with an outbox for guaranteed delivery to the legacy system.
-3. Expose the version as an `ETag` and require `If-Match` on Store and Product updates, so stale clients get `412`.
-4. Settle on one database access style. Move Store's logic out of the resource into a service backed by a repository.
-5. Add contract tests against the OpenAPI spec.
+1. Add an error schema and the real status codes to the OpenAPI spec, plus contract tests.
+2. Use an outbox for guaranteed delivery to the legacy system.
+3. Add `ETag` and `If-Match` for Store and Product updates.
+4. Move Store's logic out of the resource into a service with a repository, to match the warehouse design.

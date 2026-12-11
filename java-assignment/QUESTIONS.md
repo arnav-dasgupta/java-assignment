@@ -6,60 +6,38 @@ Here we have 3 questions related to the code base for you to answer. It is not a
 
 **Answer:**
 ```txt
-Yes. Today there are three styles side by side:
-- Store uses Panache active record (Store extends PanacheEntity, static Store.findById, entity.persist()).
-- Product uses the Panache repository pattern (ProductRepository) but the resource still talks to it
-  directly and holds all the logic.
-- Warehouse uses a ports-and-adapters setup: domain model + WarehouseStore port, implemented by a
-  Panache repository over a separate DbWarehouse JPA entity, with use cases in between.
+Yes. There are three styles side by side:
+- Store: active record (Store.findById, entity.persist()), with all logic in the REST resource.
+- Product: a repository, but the logic still lives in the resource.
+- Warehouse: use cases behind a WarehouseStore port, with a separate JPA entity.
 
-I would converge on one approach, and the one I'd pick is the Warehouse style for anything with real
-business rules, with a plain repository (Product style) being acceptable for trivial CRUD.
+I'd converge on the Warehouse style wherever there are business rules, and accept a plain repository
+for simple CRUD. Active record ties the domain to JPA and static calls, which makes testing hard
+and pushes logic into the resource; StoreResource mixes validation, persistence and legacy sync. The
+port lets the warehouse rules be unit-tested in milliseconds, without a database.
 
-Why:
-- Active record couples the domain object to JPA and to static calls, which makes unit testing hard
-  (static methods can't be swapped out without extra tooling) and spreads persistence concerns into
-  the REST layer. StoreResource is a good example: validation, persistence and legacy integration
-  all live in the resource.
-- A port/repository lets us test rules in isolation. The warehouse use-case tests in this repo run in
-  milliseconds against an in-memory WarehouseStore, no Quarkus or database needed.
-- Separating the domain model from the JPA entity keeps things like soft-delete (archivedAt) and ids
-  as persistence decisions rather than leaking them everywhere.
-
-Trade-offs: the hexagonal style costs mapping code and more classes, so I wouldn't force it on simple
-CRUD. I'd refactor incrementally: first move Store logic out of the resource into a service behind a
-repository (the transaction/after-commit concern already pushed us there), and only introduce full
-ports where rules justify it. I'd also stop mixing transaction boundaries ad hoc: today they sit on
-resources; I'd keep them at the application/use-case boundary consistently.
+The cost is more classes and mapping code, so I'd refactor incrementally: first move Store's logic
+into a service with a repository, and keep transaction boundaries at the service layer, not on
+resources.
 ```
 ----
 2. When it comes to API spec and endpoints handlers, we have an Open API yaml file for the `Warehouse` API from which we generate code, but for the other endpoints - `Product` and `Store` - we just coded directly everything. What would be your thoughts about what are the pros and cons of each approach and what would be your choice?
 
 **Answer:**
 ```txt
-Spec-first (Warehouse, OpenAPI -> generated interface):
-+ The contract is explicit, reviewable and shareable before code exists; consumers can generate
-  clients and mocks, and it's harder to change the API by accident.
-+ Documentation can't drift from the implementation, since the code is generated from it.
-- Generated code constrains you. In this assignment the generated method returns the bean, so the
-  declared 201 for create can't be returned directly and needed a response filter; error responses
-  aren't modelled at all (no error schema). Tweaking the generator or spec has a learning curve.
-- Extra build step and tooling dependency; IDEs may need a build before sources resolve.
+Spec-first (Warehouse):
++ An explicit contract that can be reviewed before coding; clients can be generated; docs don't drift.
+- Generated code constrains you: here, create couldn't return 201 without a filter, and the spec has
+  no error schema.
 
 Code-first (Product, Store):
-+ Fastest to write and change, full control over JAX-RS (status codes, Response, headers).
-+ Fine for internal or short-lived endpoints.
-- The contract is implicit; docs (if any) are generated after the fact and tend to be incomplete,
-  and breaking changes slip through more easily. Consistency across endpoints depends on discipline
-  (e.g. Product and Store each shipped an identical catch-all ErrorMapper,
-  so one was dead code; I merged them into one shared mapper).
++ Fast, with full control over status codes and headers.
+- The contract is implicit and drifts easily, and consistency depends on discipline. For example,
+  Product and Store each had an identical error mapper, one of them dead code.
 
-My choice: spec-first for any API consumed by other teams or systems, which here means all of them
-if this monolith is being integrated with others. I'd also improve the spec itself: add an Error
-schema and the real error codes (400/404/409), mark required fields, and use a `Response`-returning
-generation option (or a 201-aware convention) so the implementation matches the contract without
-workarounds. Whichever way we go, I'd pick one approach for the whole service and add a contract test
-that checks the running app against the spec, so drift is caught in CI.
+My choice: spec-first for any API other teams or systems consume, with one approach for the whole
+service. I'd also fix the spec itself (error schema, real status codes, required fields) and add a
+contract test in CI that checks the running app against it.
 ```
 ----
 3. Given the need to balance thorough testing with time and resource constraints, how would you prioritize and implement tests for this project? Which types of tests would you focus on, and how would you ensure test coverage remains effective over time?
@@ -67,29 +45,17 @@ that checks the running app against the spec, so drift is caught in CI.
 **Answer:**
 ```txt
 Prioritise by risk and by cost to run:
+1. Unit tests for the business rules first: the warehouse and fulfilment validations are where bugs
+   cost the most, and they're cheap to test. Cover each rule plus its boundaries (exactly at a limit,
+   a failed replacement leaving the old warehouse intact).
+2. Endpoint tests against a real database for what unit tests can't prove: status codes,
+   transactions, queries, and guarantees such as "notify the legacy system only after commit".
+3. A few end-to-end tests on the packaged app, for critical flows only, because they're slowest.
 
-1. Unit tests for business rules first. The warehouse validations (BU code uniqueness, location
-   limits, capacity/stock, replacement rules) are where bugs would cost the most and they're cheap
-   to test. With the domain behind ports, these run without Quarkus in milliseconds; I covered each
-   rule plus boundary cases (exactly at the limit, archived codes being reusable, a failed
-   replacement leaving the old warehouse untouched).
-2. A thin layer of integration/endpoint tests (@QuarkusTest + Dev Services Postgres) for things unit
-   tests can't prove: HTTP status codes and error bodies, transaction boundaries, JPA queries
-   (archived rows excluded), and the Store "notify legacy only after commit" guarantee, including
-   the failure case where the commit fails and nothing must be sent.
-3. Contract tests against the OpenAPI spec, and a few end-to-end smoke tests on the packaged app
-   (@QuarkusIntegrationTest) for the critical flows only. These are the slowest, so keep them few.
-
-Keeping it effective over time:
-- Run unit and integration tests on every PR. The integration-test plugin was only configured in
-  the native profile, so the IT suite never ran; I wired it into the default build, and a GitHub
-  Actions workflow now runs the full `verify` on every pull request.
-- Enforce a coverage floor in CI (here 80% of lines; the build fails below it), but above the
-  floor treat coverage as a signal, not a target: watch the trend and look at uncovered
-  branches in domain code rather than chasing a percentage.
-- Make tests independent: each creates its own data rather than relying on seed rows or order,
-  since all @QuarkusTest classes share one database per run.
-- Every bug fix comes with a regression test; review tests as seriously as production code.
-- Occasionally run mutation testing (e.g. PIT) on the domain package to check the tests actually
-  catch broken logic.
+Keeping it effective:
+- Run everything on every pull request. CI does this here, and fails below 80% line coverage.
+- Above that floor, treat coverage as a signal: look at which domain branches are uncovered, not the
+  percentage.
+- Keep tests independent of order and shared data.
+- Add a regression test with every bug fix.
 ```

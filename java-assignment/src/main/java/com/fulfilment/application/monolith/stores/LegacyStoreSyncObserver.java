@@ -23,6 +23,9 @@ public class LegacyStoreSyncObserver {
         case CREATED -> legacyStoreManagerGateway.createStoreOnLegacySystem(event.toStore());
         case UPDATED -> legacyStoreManagerGateway.updateStoreOnLegacySystem(event.toStore());
       }
+      LOGGER.infof(
+          "Synced store %d (version %d, %s) to the legacy system",
+          event.id(), event.version(), event.type());
     } catch (RuntimeException e) {
       // The DB change is already committed; a failure here must not turn into an error response.
       LOGGER.errorf(e, "Failed to sync store %d to the legacy system", event.id());
