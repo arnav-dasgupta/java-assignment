@@ -20,6 +20,8 @@
 - What level of detail is needed (per warehouse, per store, per product) and how often?
 - How reliable is the source data today?
 
+**Previous experience:** I haven't worked on cost allocation directly. I'd start by sitting with finance and operations to understand how costs are split today and which numbers they trust, before designing anything.
+
 **Approach:** start with the largest cost categories and a simple, transparent allocation rule, then refine. Keep the rules visible, so any number can be explained.
 
 ## Scenario 2: Cost Optimization Strategies
